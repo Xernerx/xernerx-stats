@@ -1,5 +1,11 @@
 <!-- @format -->
 
+## 1.0.18
+
+### Patch Changes
+
+- Add single-flight and idempotency guards to `XernerxStats` startup collector and interval poster to prevent duplicate telemetry pushes and duplicate interval registration when `fetchClientValues('user.id')` takes longer than a 5s collector tick.
+
 ## 1.0.17
 
 ### Patch Changes

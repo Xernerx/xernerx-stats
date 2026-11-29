@@ -33,6 +33,11 @@ export class XernerxStats extends ExtensionBuilder<XernerxShardClient | XernerxC
 	/** Resolved settings for telemetry posting and interval scheduling. */
 	public readonly settings: XernerxStatsSettings;
 
+	private started = false;
+	private posting = false;
+	private collectorTimer: ReturnType<typeof setInterval> | null = null;
+	private intervalTimer: ReturnType<typeof setInterval> | null = null;
+
 	/**
 	 * Attaches automatic telemetry reporting to a `XernerxClient` or `XernerxShardClient`.
 	 * @param client - Standalone `XernerxClient` or primary `XernerxShardClient` manager.
@@ -60,35 +65,69 @@ export class XernerxStats extends ExtensionBuilder<XernerxShardClient | XernerxC
 		if (!client) return;
 		if ((client as XernerxClient).sharded) throw new Error(`Cannot post stats from a sharded client, move this to the main client.`);
 		this._client = client;
+		if (this.started) return;
+		this.started = true;
 		void this.update(client);
 	}
 
+	private async postSnapshot(id: string, client: XernerxShardClient | XernerxClient | any) {
+		if (this.posting) return;
+		this.posting = true;
+		try {
+			await post({ id, ...client.stats }, this.token, this.url);
+			t.log(`Successfully posted stats.`);
+		} catch (err: any) {
+			t.error(err?.message || String(err));
+		} finally {
+			this.posting = false;
+		}
+	}
+
 	private async update(client: XernerxShardClient | XernerxClient | any) {
+		if (this.collectorTimer) {
+			clearInterval(this.collectorTimer);
+			this.collectorTimer = null;
+		}
+
+		let checking = false;
+		let completed = false;
+
 		const collector = setInterval(async () => {
-			if (!client.stats) return;
-			if (!client.stats.shards) client.stats.shards = [];
+			if (checking || completed) return;
+			checking = true;
 
-			if (client.stats.shards.length == (client as XernerxShardClient).totalClusters || (client as XernerxShardClient).totalClusters == undefined) {
-				if (client.stats.guildCount === null) return;
+			try {
+				if (!client.stats) return;
+				if (!client.stats.shards) client.stats.shards = [];
 
-				const id = (client as XernerxClient)?.user?.id || (await client.fetchClientValues?.('user.id')?.catch(() => []))?.[0];
-				if (!id) return;
+				if (client.stats.shards.length == (client as XernerxShardClient).totalClusters || (client as XernerxShardClient).totalClusters == undefined) {
+					if (client.stats.guildCount === null) return;
 
-				clearInterval(collector);
+					const id = (client as XernerxClient)?.user?.id || (await client.fetchClientValues?.('user.id')?.catch(() => []))?.[0];
+					if (!id || completed) return;
 
-				await post({ id, ...client.stats }, this.token, this.url)
-					.then(() => t.log(`Successfully posted stats.`))
-					.catch((err) => t.error(err?.message || String(err)));
+					completed = true;
+					clearInterval(collector);
+					this.collectorTimer = null;
 
-				setInterval(
-					async () => {
-						await post({ id, ...client.stats }, this.token, this.url)
-							.then(() => t.log(`Successfully posted stats.`))
-							.catch((err) => t.error(err?.message || String(err)));
-					},
-					this.settings.interval || 30 * 60000
-				);
+					await this.postSnapshot(id, client);
+
+					if (this.intervalTimer) {
+						clearInterval(this.intervalTimer);
+					}
+
+					this.intervalTimer = setInterval(
+						() => {
+							void this.postSnapshot(id, client);
+						},
+						this.settings.interval || 30 * 60000
+					);
+				}
+			} finally {
+				checking = false;
 			}
 		}, 5000);
+
+		this.collectorTimer = collector;
 	}
 }
